@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 
 import { analyzeJavaScriptSemantics } from "./javascriptSemanticAnalysis.js";
+import { acquisitionsFor } from "../../../tests/fixtures/javascriptSemanticAcquisitions.js";
 
 /**
  * `tls.connect` resolves `minVersion`/`maxVersion` before it opens a socket, so a bad
@@ -14,13 +15,6 @@ import { analyzeJavaScriptSemantics } from "./javascriptSemanticAnalysis.js";
  * The set is exact and case-sensitive, so it is a closed list rather than a pattern.
  * `net` ignores these members entirely.
  */
-const acquisitionsFor = (body: string) =>
-  analyzeJavaScriptSemantics(
-    `import tls from "node:tls";\nimport net from "node:net";\nfunction g() { ${body}; }`,
-  )
-    .resourceOperations.filter(({ kind }) => kind === "acquire")
-    .map(({ kind, method }) => ({ kind, method }));
-
 it.each([
   [
     "a rejected maximum beside an accepted minimum",

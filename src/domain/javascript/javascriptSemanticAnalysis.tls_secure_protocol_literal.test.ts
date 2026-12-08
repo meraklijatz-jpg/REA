@@ -1,6 +1,10 @@
 import { expect, it } from "vitest";
 
 import { analyzeJavaScriptSemantics } from "./javascriptSemanticAnalysis.js";
+import { acquisitionsFor as sharedAcquisitionsFor } from "../../../tests/fixtures/javascriptSemanticAcquisitions.js";
+
+/** The enclosing function declares `p, ctx`, as the original wrapper did. */
+const acquisitionsFor = (body: string) => sharedAcquisitionsFor(body, "p, ctx");
 
 /**
  * `tls.connect` builds its secure context before it opens a socket, so a
@@ -21,13 +25,6 @@ import { analyzeJavaScriptSemantics } from "./javascriptSemanticAnalysis.js";
  *
  * `net` ignores the member entirely.
  */
-const acquisitionsFor = (body: string) =>
-  analyzeJavaScriptSemantics(
-    `import tls from "node:tls";\nimport net from "node:net";\nfunction g(p, ctx) { ${body}; }`,
-  )
-    .resourceOperations.filter(({ kind }) => kind === "acquire")
-    .map(({ kind, method }) => ({ kind, method }));
-
 it.each([
   [
     "an unknown method name",

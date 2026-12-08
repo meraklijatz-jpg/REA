@@ -2,18 +2,15 @@ import { expect, it } from "vitest";
 
 import { analyzeCommonJsSemanticFixture } from "../../../tests/fixtures/javascriptCommonJsAnalysis.js";
 import { analyzeJavaScriptSemantics } from "./javascriptSemanticAnalysis.js";
+import { acquisitionsFor as sharedAcquisitionsFor } from "../../../tests/fixtures/javascriptSemanticAcquisitions.js";
+
+/** The enclosing function declares `p`, as the original wrapper did. */
+const acquisitionsFor = (body: string) => sharedAcquisitionsFor(body, "p");
 
 /**
  * `net.connect` / `net.createConnection` / `tls.connect` validate `options.port`
  * synchronously unless `options.path` (or TLS `options.socket`) takes precedence.
  */
-const acquisitionsFor = (body: string) =>
-  analyzeJavaScriptSemantics(
-    `import net from "node:net";\nimport tls from "node:tls";\nfunction g(p) { ${body}; }`,
-  )
-    .resourceOperations.filter(({ kind }) => kind === "acquire")
-    .map(({ kind, method }) => ({ kind, method }));
-
 it.each([
   ["a negative port", `net.connect({ port: -1 })`],
   ["a port above 65535", `net.connect({ port: 65536 })`],
