@@ -1,4 +1,5 @@
-import { completeSummaryView, selectedReportView } from "./analysisViewBase.js";
+import { pageViewCoverage } from "./analysisViewCoverage.js";
+import { completeSummaryView } from "./analysisViewBase.js";
 import { viewParentIdentity } from "./viewParentIdentity.js";
 import { appendToMapList } from "../appendToMapList.js";
 import {
@@ -33,7 +34,11 @@ import {
   type InventorySet,
 } from "../artifactInventoryEvidence.js";
 import type { ArtifactInspectionResult } from "../artifactInspection.js";
-import { matchingViewFields, selectViewRows } from "./selectViewRows.js";
+import { matchingViewFields } from "./selectViewRows.js";
+import {
+  byteBoundedItemsPageOwner,
+  selectByteBoundedViewRows,
+} from "./byteBoundedViewRows.js";
 import type { AnalysisViewParent } from "./analysisViewParent.js";
 import {
   assertOwnedView,
@@ -504,21 +509,30 @@ export const projectArtifactInventoryView = (
       examined,
     );
   }
-  const inventoryPage = <Items extends readonly unknown[]>(page: {
+  const pageContext = {
+    kind: "inventory" as const,
+    view,
+    manifest: inventory.manifest,
+    inventory_evidence_ids: [...evidenceIds],
+    source_complete: inventory.complete,
+    ...sourceCoverage,
+    ...shared,
+  };
+  const inventoryPage = <Items extends readonly unknown[]>({
+    rows: items,
+    total,
+    byte_limited,
+  }: {
     rows: Items;
     total: number;
+    byte_limited?: boolean;
   }) =>
-    selectedReportView(
-      shared,
-      view,
-      {
-        manifest: inventory.manifest,
-        inventory_evidence_ids: [...evidenceIds],
-        source_complete: inventory.complete,
-        ...sourceCoverage,
-      },
-      page,
-    );
+    ok({
+      ...pageContext,
+      items,
+      ...(byte_limited ? { byte_limited: true as const } : {}),
+      coverage: pageViewCoverage(view.offset, items.length, total),
+    });
   if (view.collection === "format_record_headers") {
     // The application read this page from the unchanged root file; the domain
     // only refuses a request that arrived without one.
@@ -532,33 +546,60 @@ export const projectArtifactInventoryView = (
       );
     return inventoryPage({ rows: [...page.items], total: page.total });
   }
-  if (view.collection === "occurrences")
-    return inventoryPage(occurrencePage(source, view));
-  if (view.collection === "nodes") return inventoryPage(nodePage(source, view));
-  const rows =
-    view.collection === "edges"
-      ? inventory.edges
-      : inventory.integrityContradictions;
-  return inventoryPage({
-    rows: rows.slice(view.offset, view.offset + view.limit),
-    total: rows.length,
-  });
-};
-
-const occurrencePage = (source: InventorySource, view: OccurrenceView) => {
-  const rows = source.inventory.occurrences;
-  const selected = occurrenceIndices(source, view);
-  const indices =
-    view.order_by === undefined
-      ? selected
-      : sizeOrder(rows, selected, view.order_by);
-  return selectViewRows(
-    rows,
-    view,
-    undefined,
-    (row) => selectOccurrenceFields(row, view.fields),
-    indices,
+  const owner = byteBoundedItemsPageOwner(
+    parent.evidenceId,
+    view.collection,
+    pageContext,
   );
+  const deliverRows = <Source, Row>(
+    rows: readonly Source[],
+    project: (row: Source) => Row,
+    indices?: readonly number[],
+  ) => {
+    const page =
+      indices === undefined
+        ? selectByteBoundedViewRows(
+            rows,
+            view,
+            { matches: undefined, project },
+            owner,
+          )
+        : selectByteBoundedViewRows(
+            indices,
+            view,
+            { matches: undefined, project: (index) => project(rows[index]!) },
+            owner,
+          );
+    return page.ok ? inventoryPage(page.value) : page;
+  };
+  if (view.collection === "occurrences") {
+    const rows = inventory.occurrences;
+    const selected = occurrenceIndices(source, view);
+    const indices =
+      view.order_by === undefined
+        ? selected
+        : sizeOrder(rows, selected, view.order_by);
+    const { fields } = view;
+    return deliverRows(
+      rows,
+      (row) => selectOccurrenceFields(row, fields),
+      indices,
+    );
+  }
+  if (view.collection === "nodes") {
+    const { fields } = view;
+    return deliverRows(
+      inventory.nodes,
+      (row) =>
+        fields === undefined
+          ? row
+          : { ...selectFields(row, fields), artifact_id: row.artifact_id },
+      nodeIndices(source, view.artifact_ids),
+    );
+  }
+  return view.collection === "edges"
+    ? deliverRows(inventory.edges, (row) => row)
+    : deliverRows(inventory.integrityContradictions, (row) => row);
 };
 
 /** Stable size order; unknown sizes follow known ones in either direction. */
@@ -576,27 +617,6 @@ const sizeOrder = (
     if (b === null) return -1;
     return (a - b) * sign;
   });
-};
-
-const nodePage = (
-  source: InventorySource,
-  view: Extract<
-    z.output<typeof artifactInventoryViewRequestSchema>,
-    { kind: "inventory"; collection: "nodes" }
-  >,
-) => {
-  const indices = nodeIndices(source, view.artifact_ids);
-  const rows = source.inventory.nodes;
-  return selectViewRows(
-    rows,
-    view,
-    undefined,
-    (row) =>
-      view.fields === undefined
-        ? row
-        : { ...selectFields(row, view.fields), artifact_id: row.artifact_id },
-    indices,
-  );
 };
 
 const inventoryCounts = (source: InventorySource): InventoryCounts => {
