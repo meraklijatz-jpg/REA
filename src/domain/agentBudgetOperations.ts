@@ -44,6 +44,7 @@ export const AGENT_BUDGET_OPERATIONS = [
   "inspect_pe_resources",
   "inspect_python_pyc",
   "inspect_rust_binary",
+  "inspect_visual_basic",
   "inspect_vsix_package",
   "inspect_baml",
   "inspect_uniffi_library",
