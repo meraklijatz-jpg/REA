@@ -658,6 +658,8 @@ export const documentationSections = [
         "reference/",
       ),
       guideAtRoute("Reconstruction coverage", "/reconstruction-coverage"),
+      guideAtRoute("REA guide", "/rea-guide"),
+      guideAtRoute("Architecture patterns", "/architecture-patterns"),
     ],
   },
   {
