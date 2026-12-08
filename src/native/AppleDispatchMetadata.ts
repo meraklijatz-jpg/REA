@@ -12,13 +12,17 @@ import {
   readFailureError,
 } from "../resources/index.js";
 import {
+  decodeLimit,
   malformedInput,
   parseFailureFromCause,
 } from "../domain/parseFailure.js";
+import { parseLimitConstraint } from "../domain/parseFailureAnalysisError.js";
 import { setImmediate as immediate } from "node:timers/promises";
 import { isSelectedRegularFileError } from "../filesystem/RegularFile.js";
 import {
   DEFAULT_DISPATCH_METADATA_INPUT_BYTES,
+  DEFAULT_DISPATCH_METADATA_RECORDS,
+  MAX_DISPATCH_METADATA_RECORDS,
   MAXIMUM_DISPATCH_METADATA_INPUT_BYTES,
   objcSwiftMetadataSchema,
   nativeDispatchMetadataResultSchema,
@@ -75,6 +79,76 @@ import { inspectObjcClassImportBindings } from "./AppleObjcClassImportBindings.j
 import { invariantViolation } from "../domain/internalInvariant.js";
 import { errorMessage } from "../kernel/errorMessage.js";
 import { sha256Hex } from "../kernel/sha256Hex.js";
+
+/**
+ * Text characters one decode may hold or represent per requested record: the
+ * most text an average record could carry under the earlier 4 KiB cap on each
+ * metadata string.
+ */
+const METADATA_TEXT_CHARACTERS_PER_RECORD = 4096;
+
+const metadataTextAllowance = (maxRecords: number) =>
+  maxRecords * METADATA_TEXT_CHARACTERS_PER_RECORD;
+
+/**
+ * Characters of every string in `value`, counted until they pass `maximum`.
+ * Rows that copy one name or encoding share it in memory, but serialization
+ * writes each copy.
+ */
+const representedCharacters = (value: unknown, maximum: number): number => {
+  let total = 0;
+  const pending: unknown[] = [value];
+  while (pending.length > 0 && total <= maximum) {
+    const next = pending.pop();
+    if (typeof next === "string") total += next.length;
+    else if (typeof next === "object" && next !== null)
+      for (const child of Array.isArray(next) ? next : Object.values(next))
+        pending.push(child);
+  }
+  return total;
+};
+
+/** Refuse a result whose text exceeds the allowance of the selected max_records. */
+const representedTextExceeded = (
+  maxRecords: number,
+): AnalysisResourceConstraintError => {
+  const allowance = metadataTextAllowance(maxRecords);
+  return parseLimitConstraint(
+    OPERATION,
+    "memory",
+    decodeLimit(
+      "macho",
+      `Apple static metadata would represent more than ${String(allowance)} characters of text, ${String(METADATA_TEXT_CHARACTERS_PER_RECORD)} per max_records of ${String(maxRecords)}.`,
+      { name: "metadata_text_characters", maximum: allowance },
+    ),
+    {
+      reportedLimitContext: {
+        text_characters_per_record: METADATA_TEXT_CHARACTERS_PER_RECORD,
+        max_records: maxRecords,
+      },
+      retryable: false,
+      remediationAction:
+        maxRecords < MAX_DISPATCH_METADATA_RECORDS
+          ? `Retry with a larger max_records, at most ${String(MAX_DISPATCH_METADATA_RECORDS)}; each record allows ${String(METADATA_TEXT_CHARACTERS_PER_RECORD)} more characters.`
+          : "The metadata text exceeds the largest selectable max_records; use a deep analysis provider for its Objective-C and Swift metadata.",
+      // Only a larger max_records raises the allowance.
+      ...(maxRecords < MAX_DISPATCH_METADATA_RECORDS
+        ? {
+            limit: {
+              control_kind: "parameter",
+              parameter: "max_records",
+              effective_value: maxRecords,
+              unit: "count",
+              minimum: 1,
+              maximum: MAX_DISPATCH_METADATA_RECORDS,
+              default_value: DEFAULT_DISPATCH_METADATA_RECORDS,
+              applies_at: "next_call",
+            } as const,
+          }
+        : {}),
+    },
+  );
+};
 
 /** Decode validated little-endian 64-bit Apple Objective-C metadata without loading target code. */
 export function* decodeAppleDispatchMetadataSteps(
@@ -165,18 +239,33 @@ export function* decodeAppleDispatchMetadataSteps(
       artifact_sha256: provenance.sha256,
     },
   ];
+  // Records that reference one string share its decoded value. Distinct
+  // decoded text is charged here; the text the result represents, including
+  // every row and reason that copies a name, is charged before it returns.
+  const textAllowance = metadataTextAllowance(maxRecords);
+  const strings = new Map<bigint, string>();
+  let decodedCharacters = 0;
   const string = (address: bigint) => {
-    const start = offset(address);
-    let end = start;
-    while (end < bytes.length && end - start < 4096 && bytes[end] !== 0) end++;
-    if (end === bytes.length || end - start >= 4096)
-      throw malformedInput(
-        "macho",
-        "Unterminated or oversized metadata string",
-      );
-    offset(address, end - start + 1);
-    // A metadata C string owns every code point, including an initial U+FEFF.
-    return decodeStrictUtf8(bytes.subarray(start, end), "preserve");
+    const cached = strings.get(address);
+    if (cached !== undefined) return cached;
+    if (decodedCharacters <= textAllowance) {
+      // A metadata C string owns every code point, including an initial U+FEFF.
+      const value = decodeStrictUtf8(layout.readCString(address), "preserve");
+      decodedCharacters += value.length;
+      if (decodedCharacters <= textAllowance) {
+        strings.set(address, value);
+        return value;
+      }
+    }
+    throw decodeLimit(
+      "macho",
+      `Distinct metadata strings exceed ${String(textAllowance)} characters (${String(METADATA_TEXT_CHARACTERS_PER_RECORD)} per max_records)${
+        maxRecords < MAX_DISPATCH_METADATA_RECORDS
+          ? `; retry with a larger max_records, at most ${String(MAX_DISPATCH_METADATA_RECORDS)}`
+          : ""
+      }`,
+      { name: "metadata_string_characters", maximum: textAllowance },
+    );
   };
   const result = objcSwiftMetadataSchema.parse({
     db_save_result: null,
@@ -326,6 +415,8 @@ export function* decodeAppleDispatchMetadataSteps(
     vtables: vtables.facts(),
     swift,
   });
+  if (representedCharacters(result, textAllowance) > textAllowance)
+    throw representedTextExceeded(maxRecords);
   return result;
 }
 

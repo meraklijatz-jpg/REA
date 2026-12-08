@@ -1186,6 +1186,13 @@ complete observation.
   `ivar_layout_assigned_at_load`. A field of a zero-size type, such as `Void`,
   has the same stored bytes as a placeholder, and the ivar list does not record
   the field's type, so its size is reported as unknown too.
+  Metadata strings are read to their NUL terminator within the image's file
+  mappings. Each `max_records` allows 4,096 characters of distinct decoded
+  strings; a record whose strings would pass that fails with the
+  `metadata_string_characters` limit. The result may hold as many characters
+  of text, counted once for each row or coverage reason that copies a name or
+  encoding. A larger result is refused with a resource constraint that names a
+  larger `max_records` as the recovery.
   Pointers are decoded through the image's fixups:
   - `LC_DYLD_CHAINED_FIXUPS` rebases and binds, including the authenticated
     arm64e formats;
